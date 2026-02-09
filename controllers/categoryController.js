@@ -4,37 +4,30 @@ import Document from "../models/Document.js";
 /* ================= GET CATEGORIES ================= */
 export const getCategories = async (req, res) => {
   try {
-    let categoryQuery = {};
+    const isAdmin = req.user.role === "ADMIN";
 
-    // 🔐 ADMIN → only GLOBAL categories
-    if (req.user.role === "ADMIN") {
-      categoryQuery = { visibility: "global" };
-    } 
-    // 👤 USER → global + own personal
-    else {
-      categoryQuery = {
-        $or: [
-          { visibility: "global" },
-          { createdBy: req.user._id },
-        ],
-      };
-    }
+    /* -------- CATEGORY VISIBILITY -------- */
+    const categoryQuery = {
+      $or: [
+        { visibility: "global" },
+        { createdBy: req.user._id },
+      ],
+    };
 
     const categories = await Category.find(categoryQuery).lean();
 
     const result = await Promise.all(
       categories.map(async (category) => {
-        let countQuery = { category: category._id };
+        let countQuery = {
+          category: category._id,
+        };
 
-        // USER → count only own + assigned docs
-        if (req.user.role === "USER") {
-          countQuery = {
-            category: category._id,
-            $or: [
-              { user: req.user._id },
-              { "assignedUsers.user": req.user._id },
-            ],
-          };
+        if (isAdmin) {
+          // 👑 ADMIN → only documents uploaded by admin
+          countQuery.user = req.user._id;
+        } else {
+          // 👤 USER → only documents uploaded by user
+          countQuery.user = req.user._id;
         }
 
         const count = await Document.countDocuments(countQuery);
@@ -43,6 +36,7 @@ export const getCategories = async (req, res) => {
           _id: category._id,
           name: category.name,
           visibility: category.visibility,
+          createdBy: category.createdBy,
           documentCount: count,
         };
       })
@@ -54,6 +48,7 @@ export const getCategories = async (req, res) => {
     res.status(500).json({ message: "Failed to fetch categories" });
   }
 };
+
 /* ================= CREATE CATEGORY ================= */
 export const createCategory = async (req, res) => {
   try {
@@ -87,6 +82,7 @@ export const deleteCategory = async (req, res) => {
 
     const docCount = await Document.countDocuments({
       category: category._id,
+      user: req.user._id, // 🔒 safety
     });
 
     if (docCount > 0) {
@@ -95,14 +91,18 @@ export const deleteCategory = async (req, res) => {
       });
     }
 
-    // ✅ ADMIN → delete any
-    if (req.user.role === "ADMIN") {
+    // 👑 ADMIN → only delete categories created by admin
+    if (
+      req.user.role === "ADMIN" &&
+      String(category.createdBy) === String(req.user._id)
+    ) {
       await category.deleteOne();
       return res.json({ message: "Category deleted" });
     }
 
-    // ✅ USER → only own personal
+    // 👤 USER → only delete own personal categories
     if (
+      req.user.role === "USER" &&
       category.visibility === "personal" &&
       String(category.createdBy) === String(req.user._id)
     ) {
